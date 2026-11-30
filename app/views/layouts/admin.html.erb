@@ -17,7 +17,7 @@
         <%= link_to 'View Site', root_path, class: 'nav-link text-white' %>
         <% if admin_user_signed_in? %>
           <span class="text-white-50 small"><%= current_admin_user.email %></span>
-          <%= button_to 'Logout', destroy_admin_user_session_path, method: :delete, class: 'btn btn-sm btn-outline-light' %>
+          <%= button_to 'Logout', destroy_admin_user_session_path, method: :delete, class: 'btn btn-sm btn-outline-info' %>
         <% end %>
       </div>
     </div>
