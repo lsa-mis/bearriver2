@@ -14,30 +14,38 @@
     Payment Activity -- [Balance Due: <%= number_to_currency(@balance_due) %> Total Cost: <%= number_to_currency(@total_cost) %>]
   </div>
   <div class="card-body">
-    <div class="table-responsive">
-      <table class="table table-sm">
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>Account Type</th>
-            <th>Transaction Date</th>
-            <th>Result Message</th>
-            <th>Total Amount</th>
-          </tr>
-        </thead>
-        <tbody>
-          <% @payments.each do |payment| %>
+    <% if @payments.present? %>
+      <div class="table-responsive">
+        <table class="table table-sm">
+          <caption class="visually-hidden">
+            Application payment transaction history
+          </caption>
+          <thead>
             <tr>
-              <td><%= link_to payment.id, admin_payment_path(payment) %></td>
-              <td><%= payment.account_type.to_s.titleize %></td>
-              <td><%= begin; Date.parse(payment.transaction_date); rescue; payment.transaction_date; end %></td>
-              <td><%= payment.result_message %></td>
-              <td><%= number_to_currency(payment.total_amount.to_f / 100) %></td>
+              <th scope="col">ID</th>
+              <th scope="col">Account Type</th>
+              <th scope="col">Transaction Date</th>
+              <th scope="col">Result Message</th>
+              <th scope="col">Total Amount</th>
             </tr>
-          <% end %>
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            <% @payments.each do |payment| %>
+              <tr>
+                <td><%= link_to payment.id, admin_payment_path(payment) %></td>
+                <td><%= payment.account_type.to_s.titleize %></td>
+                <td><%= begin; Date.parse(payment.transaction_date); rescue; payment.transaction_date; end %></td>
+                <td><%= payment.result_message %></td>
+                <td><%= number_to_currency(payment.total_amount.to_f / 100) %></td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% else %>
+      <p class="text-muted">No payments have been recorded for this application.</p>
+    <% end %>
+
     <%= link_to '[Add Manual Payment]', new_admin_payment_path(user_id: @application.user_id) %>
   </div>
 </div>
