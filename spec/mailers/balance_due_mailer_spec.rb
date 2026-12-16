@@ -21,4 +21,13 @@ RSpec.describe BalanceDueMailer, type: :mailer, real_application_settings: true,
     expect(mail.subject).to include('payment due')
     expect(mail.body.encoded).to include('Please pay your balance')
   end
+
+  it 'links the HTML body to /payments and hard-codes the live site in the text body' do
+    mail = described_class.with(app: application).outstanding_balance
+
+    expect(mail.html_part.body.to_s).to include('Please pay your balance')
+    expect(mail.html_part.body.to_s).to include('/payments')
+    expect(mail.text_part.body.to_s).to include('Please pay your balance')
+    expect(mail.text_part.body.to_s).to include('https://bearriver.lsa.umich.edu')
+  end
 end

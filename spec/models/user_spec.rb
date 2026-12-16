@@ -56,6 +56,15 @@ RSpec.describe User, type: :model do
 
         expect(user.total_paid).to eq(30.0)
       end
+
+      it 'includes unsettled current-conference payments in the real total' do
+        user = create(:user)
+        create(:application_setting, active_application: true, contest_year: Time.current.year)
+        create(:payment, :current_conference, user: user, total_amount: '1000', transaction_status: '1')
+        create(:payment, :current_conference, user: user, total_amount: '2500', transaction_status: '0')
+
+        expect(user.total_paid).to eq(35.0)
+      end
     end
 
     describe '#current_conf_application' do

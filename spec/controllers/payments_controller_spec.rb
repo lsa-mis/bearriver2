@@ -53,6 +53,34 @@ RSpec.describe PaymentsController, type: :controller do
       }
     end
 
+    it 'accepts a callback whose hash is present but incorrect' do
+      post :payment_receipt, params: valid_params.merge(hash: 'definitely-not-the-real-hash')
+
+      expect(response).to redirect_to(all_payments_path)
+      expect(flash[:notice]).to eq('Your Payment Was Successfully Recorded')
+      expect(Payment.last.transaction_hash).to eq('definitely-not-the-real-hash')
+    end
+
+    it 'returns unprocessable content and writes an error callback when payment validations fail' do
+      expect {
+        post :payment_receipt, params: valid_params.except(:transactionTotalAmount)
+      }.to change(Payment, :count).by(0).and change(PaymentGatewayCallback, :count).by(1)
+
+      expect(response).to have_http_status(:unprocessable_content)
+      callback = PaymentGatewayCallback.order(:id).last
+      expect(callback.processing_status).to eq('error')
+      expect(callback.payment_id).to be_nil
+    end
+
+    it 'returns unprocessable content when transactionDate is invalid' do
+      expect {
+        post :payment_receipt, params: valid_params.merge(transactionDate: 'not-a-date')
+      }.not_to change(Payment, :count)
+
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(PaymentGatewayCallback.order(:id).last.processing_status).to eq('error')
+    end
+
     context 'when user is authenticated' do
       before { sign_in user }
 
@@ -143,11 +171,46 @@ RSpec.describe PaymentsController, type: :controller do
     end
   end
 
+  describe 'GET #payment_receipt' do
+    let(:valid_params) do
+      {
+        transactionType: 'Credit',
+        transactionStatus: '1',
+        transactionId: 'get_transaction_123',
+        transactionTotalAmount: '10000',
+        transactionDate: '202401011200',
+        transactionAcountType: 'registration',
+        transactionResultCode: '0',
+        transactionResultMessage: 'Approved',
+        orderNumber: "#{user.email.partition('@').first}-#{user.id}",
+        timestamp: Time.current.to_i.to_s,
+        hash: 'valid_hash_here'
+      }
+    end
+
+    it 'records a payment for a successful GET callback' do
+      expect {
+        get :payment_receipt, params: valid_params
+      }.to change(Payment, :count).by(1)
+
+      expect(response).to redirect_to(all_payments_path)
+      expect(flash[:notice]).to eq('Your Payment Was Successfully Recorded')
+    end
+
+    it 'returns forbidden when required GET callback params are missing' do
+      get :payment_receipt, params: valid_params.except(:hash)
+      expect(response).to have_http_status(:forbidden)
+    end
+  end
+
   describe 'POST #make_payment' do
     let(:amount) { '100' }
 
     context 'when user is authenticated' do
-      before { sign_in user }
+      before do
+        sign_in user
+        stub_nelnet_service
+      end
 
       it 'redirects to generated payment URL' do
         post :make_payment, params: { amount: amount }
@@ -185,6 +248,70 @@ RSpec.describe PaymentsController, type: :controller do
           expect(response).to redirect_to(all_payments_path)
           expect(flash[:alert]).to eq('Please enter a valid payment amount.')
         end
+
+        it 'rejects a negative amount' do
+          post :make_payment, params: { amount: '-10' }
+          expect(response).to redirect_to(all_payments_path)
+          expect(flash[:alert]).to eq('Please enter a valid payment amount.')
+        end
+
+        it 'accepts an amount equal to the 2000 dollar cap when balance due is higher' do
+          allow(controller).to receive(:current_balance_due).and_return(3000.0)
+
+          post :make_payment, params: { amount: '2000' }
+
+          expect(response).to be_redirect
+          expect(response.location).to include('amountDue=200000')
+        end
+
+        it 'rejects an amount of 2001 when balance due is higher than the cap' do
+          allow(controller).to receive(:current_balance_due).and_return(3000.0)
+
+          post :make_payment, params: { amount: '2001' }
+
+          expect(response).to redirect_to(all_payments_path)
+          expect(flash[:alert]).to eq('Please enter a valid payment amount.')
+        end
+
+        it 'rejects payment when the user has no current application' do
+          application.destroy!
+
+          post :make_payment, params: { amount: amount }
+
+          expect(response).to redirect_to(all_payments_path)
+          expect(flash[:alert]).to eq('Please enter a valid payment amount.')
+        end
+
+        it 'rejects payment when balance due is zero' do
+          allow(controller).to receive(:current_balance_due).and_return(0.0)
+
+          post :make_payment, params: { amount: amount }
+
+          expect(response).to redirect_to(all_payments_path)
+          expect(flash[:alert]).to eq('Please enter a valid payment amount.')
+        end
+
+        it 'still redirects to the gateway when allow_payments is false' do
+          application_setting.update!(allow_payments: false)
+          expect(controller.send(:payments_open?)).to eq(false)
+
+          post :make_payment, params: { amount: amount }
+
+          expect(response).to be_redirect
+          expect(response.location).to include('orderNumber=')
+        end
+
+        it 'floors a fractional balance due when validating the amount' do
+          allow(controller).to receive(:current_balance_due).and_return(100.75)
+
+          post :make_payment, params: { amount: '100' }
+          expect(response).to be_redirect
+          expect(response.location).to include('amountDue=10000')
+
+          post :make_payment, params: { amount: '101' }
+          expect(response).to redirect_to(all_payments_path)
+          expect(flash[:alert]).to eq('Please enter a valid payment amount.')
+        end
       end
     end
 
@@ -192,6 +319,24 @@ RSpec.describe PaymentsController, type: :controller do
       it 'redirects to sign in page' do
         post :make_payment, params: { amount: amount }
         expect(response).to redirect_to(new_user_session_path)
+      end
+    end
+  end
+
+  describe 'GET #make_payment' do
+    context 'when user is authenticated' do
+      before do
+        sign_in user
+        stub_nelnet_service
+      end
+
+      it 'redirects to the generated payment URL like POST' do
+        get :make_payment, params: { amount: '100' }
+
+        expect(response).to be_redirect
+        expect(response.location).to include('orderNumber=')
+        expect(response.location).to include('amountDue=10000')
+        expect(response.location).to include('hash=')
       end
     end
   end
@@ -256,6 +401,17 @@ RSpec.describe PaymentsController, type: :controller do
         it 'calculates total paid as zero' do
           get :payment_show
           expect(assigns(:ttl_paid)).to eq(0.0)
+        end
+      end
+
+      context 'when user has a current-conference payment and no application' do
+        before do
+          application.destroy!
+          create(:payment, :current_conference, user: user, transaction_status: '1')
+        end
+
+        it 'raises because the receipts page reads the missing application' do
+          expect { get :payment_show }.to raise_error(NoMethodError)
         end
       end
     end
@@ -370,7 +526,10 @@ RSpec.describe PaymentsController, type: :controller do
     end
 
     describe '#generate_hash' do
-      before { sign_in user }
+      before do
+        sign_in user
+        stub_nelnet_service
+      end
 
       context 'in development environment' do
         before do
@@ -421,6 +580,16 @@ RSpec.describe PaymentsController, type: :controller do
         post :make_payment, params: { amount: '100' }
         expected_account = "#{user.email.partition('@').first}-#{user.id}"
         expect(response.location).to include("orderNumber=#{expected_account}")
+      end
+
+      it 'omits the secret key from the payment query string' do
+        post :make_payment, params: { amount: '100' }
+
+        expect(response.location).to include('https://nelnet-dev.example.test')
+        expect(response.location).not_to include('test_development_key')
+        expect(response.location).not_to include('key=')
+        expect(response.location).to include('retriesAllowed=1')
+        expect(response.location).to include('timestamp=')
       end
     end
 

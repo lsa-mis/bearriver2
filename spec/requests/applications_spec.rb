@@ -70,8 +70,38 @@ RSpec.describe "Applications", type: :request do
       end
 
       context "with valid parameters" do
-        # Removing "creates a new Application" and "redirects to the created application" tests
-        # since they were skipped
+        let(:complete_attributes) do
+          valid_attributes.merge(
+            workshop_selection2: "Workshop 2",
+            workshop_selection3: "Workshop 3"
+          )
+        end
+
+        before do
+          create(:application_setting, active_application: true, contest_year: Time.current.year)
+          create(:partner_registration)
+          valid_attributes[:partner_registration_id] = PartnerRegistration.last.id
+        end
+
+        it "sets registration_accepted when the user already has a current-conference scholarship payment" do
+          create(:payment, :current_conference, :scholarship, user: user, conf_year: Time.current.year)
+
+          post applications_path, params: { application: complete_attributes }
+
+          created = Application.order(:id).last
+          expect(created.user_id).to eq(user.id)
+          expect(created.offer_status).to eq('registration_accepted')
+          expect(response).to redirect_to(created)
+        end
+
+        it "sets registration_accepted when the user already has a current-conference special payment" do
+          create(:payment, :current_conference, :special, user: user, conf_year: Time.current.year)
+
+          post applications_path, params: { application: complete_attributes }
+
+          created = Application.order(:id).last
+          expect(created.offer_status).to eq('registration_accepted')
+        end
       end
 
       context "with invalid parameters" do
@@ -203,6 +233,69 @@ RSpec.describe "Applications", type: :request do
         expect(response).to redirect_to(admin_root_path)
         expect(flash[:alert]).to eq('1 balance due messages sent.')
         expect(application_setting.reload.balance_due_emails_last_sent_at).to be_present
+      end
+    end
+
+    context 'when admin user is signed in and applications are real', :no_application_mock, :no_models_mock do
+      let!(:application_setting) do
+        create(:application_setting, active_application: true, contest_year: Time.current.year)
+      end
+      let!(:lodging) { create(:lodging, description: 'Standard', cost: 100.0) }
+      let(:partner_registration) { create(:partner_registration, cost: 50.0) }
+
+      before do
+        sign_in admin_user
+        # Test env reads the mailer From address from encrypted credentials, which are
+        # unavailable without RAILS_MASTER_KEY. Delivery still needs a From header.
+        ActionMailer::Base.default from: 'bearriver-questions@umich.edu'
+      end
+
+      def create_accepted_application(email:, paid_cents: nil, offer_status: 'registration_accepted')
+        applicant = create(:user, email: email)
+        application = create(
+          :application,
+          user: applicant,
+          email: email,
+          email_confirmation: email,
+          conf_year: application_setting.contest_year,
+          lodging_selection: lodging.description,
+          partner_registration: partner_registration,
+          offer_status: offer_status
+        )
+        if paid_cents
+          create(
+            :payment,
+            user: applicant,
+            conf_year: application_setting.contest_year,
+            total_amount: paid_cents,
+            transaction_status: '1'
+          )
+        end
+        application
+      end
+
+      it 'emails only accepted applications with a positive balance' do
+        due = create_accepted_application(email: 'due@example.com')
+        create_accepted_application(email: 'paid@example.com', paid_cents: '15000')
+        create_accepted_application(email: 'offered@example.com', offer_status: 'registration_offered')
+
+        expect {
+          post admin_send_balance_due_path
+        }.to change { ActionMailer::Base.deliveries.size }.by(1)
+
+        expect(ActionMailer::Base.deliveries.last.to).to eq([due.email])
+        expect(flash[:alert]).to eq('1 balance due messages sent.')
+        expect(response).to redirect_to(admin_root_path)
+      end
+
+      it 'does not send mail when no accepted application has a positive balance' do
+        create_accepted_application(email: 'paid@example.com', paid_cents: '15000')
+
+        expect {
+          post admin_send_balance_due_path
+        }.not_to change { ActionMailer::Base.deliveries.size }
+
+        expect(flash[:alert]).to eq('0 balance due messages sent.')
       end
     end
   end

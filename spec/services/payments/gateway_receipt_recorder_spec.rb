@@ -110,5 +110,47 @@ RSpec.describe Payments::GatewayReceiptRecorder, type: :service do
       expect(callback.failure_reason).to eq('order_number_mismatch')
       expect(callback.user_id).to be_nil
     end
+
+    it 'records a payment when the user has no current application' do
+      application.destroy!
+
+      result = described_class.new(callback_params: callback_params).call
+
+      expect(result.status).to eq(:recorded)
+      expect(Payment.find_by(transaction_id: 'service_txn_123')).to be_present
+      expect(PaymentGatewayCallback.order(:id).last.processing_status).to eq('recorded')
+    end
+
+    it 'accepts an orderNumber whose email local-part contains hyphens' do
+      hyphen_user = create(:user, email: 'first-last@example.com')
+      hyphen_params = callback_params.merge(
+        'transactionId' => 'hyphen_txn_123',
+        'orderNumber' => "first-last-#{hyphen_user.id}"
+      )
+
+      result = described_class.new(callback_params: hyphen_params).call
+
+      expect(result.status).to eq(:recorded)
+      expect(Payment.find_by(transaction_id: 'hyphen_txn_123').user_id).to eq(hyphen_user.id)
+    end
+
+    it 'returns error and writes an error callback when payment validations fail' do
+      invalid_params = callback_params.merge('transactionTotalAmount' => nil)
+
+      result = described_class.new(callback_params: invalid_params).call
+
+      expect(result.status).to eq(:error)
+      expect(Payment.find_by(transaction_id: 'service_txn_123')).to be_nil
+      callback = PaymentGatewayCallback.order(:id).last
+      expect(callback.processing_status).to eq('error')
+      expect(callback.failure_reason).to be_present
+    end
+
+    it 'ignores a client conf_year and records the current conference year' do
+      result = described_class.new(callback_params: callback_params.merge('conf_year' => '1999')).call
+
+      expect(result.status).to eq(:recorded)
+      expect(result.payment.conf_year).to eq(ApplicationSetting.get_current_app_year)
+    end
   end
 end
