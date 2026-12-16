@@ -245,9 +245,12 @@ RSpec.describe "Applications", type: :request do
 
       before do
         sign_in admin_user
-        # Test env reads the mailer From address from encrypted credentials, which are
-        # unavailable without RAILS_MASTER_KEY. Delivery still needs a From header.
-        ActionMailer::Base.default from: 'bearriver-questions@umich.edu'
+        @mailed_applications = []
+        delivery = instance_double(ActionMailer::MessageDelivery, deliver_now: true)
+        allow(BalanceDueMailer).to receive(:with) do |params|
+          @mailed_applications << params[:app]
+          double('balance_due_mail', outstanding_balance: delivery)
+        end
       end
 
       def create_accepted_application(email:, paid_cents: nil, offer_status: 'registration_accepted')
@@ -279,22 +282,20 @@ RSpec.describe "Applications", type: :request do
         create_accepted_application(email: 'paid@example.com', paid_cents: '15000')
         create_accepted_application(email: 'offered@example.com', offer_status: 'registration_offered')
 
-        expect {
-          post admin_send_balance_due_path
-        }.to change { ActionMailer::Base.deliveries.size }.by(1)
+        post admin_send_balance_due_path
 
-        expect(ActionMailer::Base.deliveries.last.to).to eq([due.email])
+        expect(@mailed_applications.map(&:id)).to eq([due.id])
         expect(flash[:alert]).to eq('1 balance due messages sent.')
         expect(response).to redirect_to(admin_root_path)
+        expect(application_setting.reload.balance_due_emails_last_sent_at).to be_present
       end
 
       it 'does not send mail when no accepted application has a positive balance' do
         create_accepted_application(email: 'paid@example.com', paid_cents: '15000')
 
-        expect {
-          post admin_send_balance_due_path
-        }.not_to change { ActionMailer::Base.deliveries.size }
+        post admin_send_balance_due_path
 
+        expect(@mailed_applications).to be_empty
         expect(flash[:alert]).to eq('0 balance due messages sent.')
       end
     end
