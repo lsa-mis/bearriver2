@@ -21,7 +21,8 @@ RSpec.describe 'Conference closed page', type: :request, real_application_settin
       opendate: 1.month.ago,
       application_open_period: 48,
       application_closed_directions: '<p>UniqueClosedDirectionsHtml</p>',
-      registration_fee: 50.0
+      registration_fee: 50.0,
+      special_scholarship_acceptance_directions: '<p>UniqueScholarshipDirectionsHtml</p>'
     )
   end
 
@@ -116,6 +117,29 @@ RSpec.describe 'Conference closed page', type: :request, real_application_settin
         expect(response).to be_successful
         expect(response.body).to include('UniqueClosedDirectionsHtml')
         expect(response.body).not_to include('Pay the Application Fee')
+      end
+    end
+
+    context 'when the user has a special or scholarship payment and no application' do
+      before { sign_in user }
+
+      %w[scholarship special].each do |account_type|
+        it "shows create-application directions for a #{account_type} payment" do
+          create(
+            :payment,
+            :current_conference,
+            user: user,
+            account_type: account_type,
+            conf_year: application_setting.contest_year
+          )
+
+          get conference_closed_path
+
+          expect(response).to be_successful
+          expect(response.body).to include('UniqueScholarshipDirectionsHtml')
+          expect(response.body).to include('Create an Application')
+          expect(response.body).not_to include('Pay the Application Fee')
+        end
       end
     end
   end

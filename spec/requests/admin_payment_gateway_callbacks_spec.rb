@@ -22,6 +22,20 @@ RSpec.describe 'Admin Payment Gateway Callbacks', type: :request do
       get admin_payment_gateway_callbacks_path
       expect(response).to redirect_to(new_admin_user_session_path)
     end
+
+    it 'redirects guests from callback show' do
+      get admin_payment_gateway_callback_path(callback)
+      expect(response).to redirect_to(new_admin_user_session_path)
+    end
+
+    it 'redirects a signed-in applicant away from callback screens' do
+      sign_in user
+      get admin_payment_gateway_callbacks_path
+      expect(response).to redirect_to(new_admin_user_session_path)
+
+      get admin_payment_gateway_callback_path(callback)
+      expect(response).to redirect_to(new_admin_user_session_path)
+    end
   end
 
   context 'when signed in' do
