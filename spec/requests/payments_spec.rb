@@ -12,6 +12,11 @@ RSpec.describe "Payments", type: :request do
       get payments_path
       expect(response).to redirect_to(root_url)
     end
+
+    it "redirects unsigned visitors to the sign in page" do
+      get payments_path
+      expect(response).to redirect_to(new_user_session_path)
+    end
   end
 
   describe "GET /payments/payment_show" do
@@ -25,7 +30,16 @@ RSpec.describe "Payments", type: :request do
     context "when user is signed in but has no payments" do
       before do
         sign_in user
-        allow_any_instance_of(PaymentsController).to receive(:user_has_payments?).and_return(false)
+        allow_any_instance_of(PaymentsController).to receive(:current_application) do |controller|
+          controller.instance_variable_set(:@current_application, application)
+        end
+        create(:lodging, description: application.lodging_selection, cost: 100.0)
+        application.update!(partner_registration: create(:partner_registration, cost: 0.0), subscription: false)
+      end
+
+      it "redirects to root" do
+        get all_payments_path
+        expect(response).to redirect_to(root_url)
       end
     end
 
@@ -137,6 +151,31 @@ RSpec.describe "Payments", type: :request do
         expect(response).to redirect_to(all_payments_path)
         expect(flash[:alert]).to eq("Please enter a valid payment amount.")
       end
+
+      it "accepts an amount equal to MAX_PAYMENT_AMOUNT when balance due is higher" do
+        allow_any_instance_of(PaymentsController).to receive(:current_balance_due).and_return(3000.0)
+        expect_any_instance_of(PaymentsController)
+          .to receive(:generate_hash).with(user, 2000).and_return("https://payment-url.example.com")
+
+        post make_payment_path, params: { amount: "2000" }
+
+        expect(response).to redirect_to("https://payment-url.example.com")
+      end
+    end
+  end
+
+  describe "GET /payments/make_payment" do
+    context "when user is signed in" do
+      before do
+        sign_in user
+        allow_any_instance_of(PaymentsController).to receive(:current_balance_due).and_return(300.0)
+        allow_any_instance_of(PaymentsController).to receive(:generate_hash).and_return("https://payment-url.example.com")
+      end
+
+      it "redirects to the payment URL like POST" do
+        get make_payment_path, params: { amount: "100" }
+        expect(response).to redirect_to("https://payment-url.example.com")
+      end
     end
   end
 
@@ -209,6 +248,76 @@ RSpec.describe "Payments", type: :request do
         expect(response).to redirect_to(all_payments_path)
         expect(PaymentGatewayCallback.order(:id).last.processing_status).to eq('recorded')
       end
+
+      it "accepts a present but incorrect hash" do
+        payment_params["hash"] = "definitely-not-the-real-hash"
+
+        expect {
+          post payment_receipt_path, params: payment_params
+        }.to change(Payment, :count).by(1)
+
+        expect(response).to redirect_to(all_payments_path)
+        expect(Payment.last.transaction_hash).to eq("definitely-not-the-real-hash")
+      end
+
+      it "returns unprocessable content when payment validations fail" do
+        payment_params.delete("transactionTotalAmount")
+
+        expect {
+          post payment_receipt_path, params: payment_params
+        }.to change(PaymentGatewayCallback, :count).by(1)
+
+        expect(Payment.count).to eq(0)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(PaymentGatewayCallback.order(:id).last.processing_status).to eq('error')
+      end
+    end
+  end
+
+  describe "GET /payments/payment_receipt" do
+    let(:payment_params) do
+      {
+        "hash" => "valid_hash",
+        "timestamp" => Time.current.to_i.to_s,
+        "transactionId" => "get_transaction_id",
+        "transactionType" => "Credit",
+        "transactionStatus" => "1",
+        "transactionTotalAmount" => "10000",
+        "transactionDate" => Time.current.strftime("%m/%d/%Y"),
+        "transactionAcountType" => "registration",
+        "transactionResultCode" => "0",
+        "transactionResultMessage" => "Approved",
+        "orderNumber" => "#{user.email.partition('@').first}-#{user.id}"
+      }
+    end
+
+    before do
+      allow(ApplicationSetting).to receive(:get_current_app_year).and_return(Time.current.year)
+    end
+
+    it "records a payment for a successful GET callback" do
+      expect {
+        get payment_receipt_path, params: payment_params
+      }.to change(Payment, :count).by(1).and change(PaymentGatewayCallback, :count).by(1)
+
+      expect(response).to redirect_to(all_payments_path)
+      expect(PaymentGatewayCallback.order(:id).last.processing_status).to eq('recorded')
+    end
+
+    it "returns forbidden when the hash is missing" do
+      get payment_receipt_path, params: payment_params.except("hash")
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "returns forbidden when the callback user cannot be resolved" do
+      payment_params["orderNumber"] = "missing-user-999999"
+
+      expect {
+        get payment_receipt_path, params: payment_params
+      }.to change(PaymentGatewayCallback, :count).by(1)
+
+      expect(response).to have_http_status(:forbidden)
+      expect(PaymentGatewayCallback.order(:id).last.processing_status).to eq('rejected')
     end
   end
 

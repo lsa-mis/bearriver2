@@ -94,6 +94,24 @@ RSpec.describe Payment, type: :model do
       association = described_class.reflect_on_association(:user)
       expect(association.macro).to eq :belongs_to
     end
+
+    it 'has many payment_gateway_callbacks' do
+      association = described_class.reflect_on_association(:payment_gateway_callbacks)
+      expect(association.macro).to eq :has_many
+      expect(association.options[:dependent]).to eq :nullify
+    end
+
+    it 'is invalid without a user even though the schema allows a null user_id' do
+      payment = build(:payment, user: nil)
+      expect(payment).not_to be_valid
+      expect(payment.errors[:user]).to include('must exist')
+    end
+
+    it 'can persist a null user_id when validations are skipped' do
+      payment = create(:payment)
+      payment.update_columns(user_id: nil)
+      expect(payment.reload.user_id).to be_nil
+    end
   end
 
   describe 'scopes' do

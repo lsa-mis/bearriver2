@@ -15,6 +15,23 @@ RSpec.describe 'Admin Payments', type: :request, real_application_settings: true
       get admin_payments_path
       expect(response).to redirect_to(new_admin_user_session_path)
     end
+
+    it 'redirects guests from show, new, and create' do
+      get admin_payment_path(payment)
+      expect(response).to redirect_to(new_admin_user_session_path)
+
+      get new_admin_payment_path
+      expect(response).to redirect_to(new_admin_user_session_path)
+
+      post admin_payments_path, params: { payment: { user_id: user.id, total_amount: '10.00' } }
+      expect(response).to redirect_to(new_admin_user_session_path)
+    end
+
+    it 'redirects a signed-in applicant away from admin payments' do
+      sign_in user
+      get admin_payments_path
+      expect(response).to redirect_to(new_admin_user_session_path)
+    end
   end
 
   context 'when signed in' do
@@ -160,6 +177,50 @@ RSpec.describe 'Admin Payments', type: :request, real_application_settings: true
           }
         }.not_to change(Payment, :count)
         expect(response).to have_http_status(:unprocessable_content)
+      end
+
+      it 're-renders when the transaction date is invalid' do
+        expect {
+          post admin_payments_path, params: {
+            payment: {
+              user_id: user.id,
+              total_amount: '25.00',
+              transaction_date: 'not-a-date',
+              account_type: 'scholarship'
+            }
+          }
+        }.not_to change(Payment, :count)
+        expect(response).to have_http_status(:unprocessable_content)
+      end
+
+      it 're-renders when account type is missing' do
+        expect {
+          post admin_payments_path, params: {
+            payment: {
+              user_id: user.id,
+              total_amount: '25.00',
+              transaction_date: Time.current.strftime('%m/%d/%Y'),
+              account_type: ''
+            }
+          }
+        }.not_to change(Payment, :count)
+        expect(response).to have_http_status(:unprocessable_content)
+      end
+
+      it 'creates a manually entered special payment' do
+        expect {
+          post admin_payments_path, params: {
+            payment: {
+              user_id: user.id,
+              conf_year: application_setting.contest_year,
+              total_amount: '0.00',
+              transaction_date: Time.current.strftime('%m/%d/%Y'),
+              account_type: 'special'
+            }
+          }
+        }.to change(Payment, :count).by(1)
+
+        expect(Payment.order(:id).last.account_type).to eq('special')
       end
     end
 
